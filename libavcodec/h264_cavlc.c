@@ -34,6 +34,7 @@
 #include "golomb.h"
 #include "mpegutils.h"
 #include "libavutil/avassert.h"
+#include "libavutil/intmath.h"
 
 
 static const uint8_t golomb_to_inter_cbp_gray[16]={
@@ -234,9 +235,6 @@ static const uint8_t run_bits[7][16]={
     {7,6,5,4,3,2,1,1,1,1,1,1,1,1,1},
 };
 
-#define LEVEL_TAB_BITS 8
-static int8_t cavlc_level_tab[7][1<<LEVEL_TAB_BITS][2];
-
 #define CHROMA_DC_COEFF_TOKEN_VLC_BITS 8
 #define CHROMA422_DC_COEFF_TOKEN_VLC_BITS 13
 #define COEFF_TOKEN_VLC_BITS           8
@@ -284,32 +282,6 @@ static inline int pred_non_zero_count(const H264Context *h, const H264SliceConte
     ff_tlog(h->avctx, "pred_nnz L%X T%X n%d s%d P%X\n", left, top, n, scan8[n], i&31);
 
     return i&31;
-}
-
-static av_cold void init_cavlc_level_tab(void){
-    int suffix_length;
-    unsigned int i;
-
-    for(suffix_length=0; suffix_length<7; suffix_length++){
-        for(i=0; i<(1<<LEVEL_TAB_BITS); i++){
-            int prefix= LEVEL_TAB_BITS - av_log2(2*i);
-
-            if(prefix + 1 + suffix_length <= LEVEL_TAB_BITS){
-                int level_code = (prefix << suffix_length) +
-                    (i >> (av_log2(i) - suffix_length)) - (1 << suffix_length);
-                int mask = -(level_code&1);
-                level_code = (((2 + level_code) >> 1) ^ mask) - mask;
-                cavlc_level_tab[suffix_length][i][0]= level_code;
-                cavlc_level_tab[suffix_length][i][1]= prefix + 1 + suffix_length;
-            }else if(prefix + 1 <= LEVEL_TAB_BITS){
-                cavlc_level_tab[suffix_length][i][0]= prefix+100;
-                cavlc_level_tab[suffix_length][i][1]= prefix + 1;
-            }else{
-                cavlc_level_tab[suffix_length][i][0]= LEVEL_TAB_BITS+100;
-                cavlc_level_tab[suffix_length][i][1]= LEVEL_TAB_BITS;
-            }
-        }
-    }
 }
 
 av_cold void ff_h264_decode_init_vlc(void)
@@ -375,24 +347,6 @@ av_cold void ff_h264_decode_init_vlc(void)
      * the vlc table sizes were initialized correctly.
      */
     av_assert1(state.size == 0);
-
-    init_cavlc_level_tab();
-}
-
-static inline int get_level_prefix(GetBitContext *gb){
-    unsigned int buf;
-    int log;
-
-    OPEN_READER(re, gb);
-    UPDATE_CACHE(re, gb);
-    buf=GET_CACHE(re, gb);
-
-    log= 32 - av_log2(buf);
-
-    LAST_SKIP_BITS(re, gb, log);
-    CLOSE_READER(re, gb);
-
-    return log-1;
 }
 
 /**
@@ -410,21 +364,24 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
     int level[16];
     int zeros_left, coeff_token, total_coeff, i, trailing_ones, run_before;
 
-    //FIXME put trailing_onex into the context
+    OPEN_READER(re, gb);
 
     if(max_coeff <= 8){
+        UPDATE_CACHE_32(re, gb);
         if (max_coeff == 4)
-            coeff_token = get_vlc2(gb, chroma_dc_coeff_token_vlc_table,
-                                   CHROMA_DC_COEFF_TOKEN_VLC_BITS, 1);
+            GET_VLC(coeff_token, re, gb, chroma_dc_coeff_token_vlc_table,
+                    CHROMA_DC_COEFF_TOKEN_VLC_BITS, 1);
         else
-            coeff_token = get_vlc2(gb, chroma422_dc_coeff_token_vlc_table,
-                                   CHROMA422_DC_COEFF_TOKEN_VLC_BITS, 1);
+            GET_VLC(coeff_token, re, gb, chroma422_dc_coeff_token_vlc_table,
+                    CHROMA422_DC_COEFF_TOKEN_VLC_BITS, 1);
     }else{
         total_coeff = pred_non_zero_count(h, sl, n >= LUMA_DC_BLOCK_INDEX ?
                                                  (n - LUMA_DC_BLOCK_INDEX) * 16 : n);
-        coeff_token = get_vlc2(gb, coeff_token_vlc[total_coeff],
-                               COEFF_TOKEN_VLC_BITS, 2);
+        UPDATE_CACHE(re, gb);
+        GET_VLC(coeff_token, re, gb, coeff_token_vlc[total_coeff],
+                COEFF_TOKEN_VLC_BITS, 2);
     }
+    CLOSE_READER(re, gb);
     total_coeff = coeff_token >> 2;
     sl->non_zero_count_cache[scan8[n]] = total_coeff;
 
@@ -441,105 +398,74 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
     ff_tlog(h->avctx, "trailing:%d, total:%d\n", trailing_ones, total_coeff);
     av_assert2(total_coeff<=16);
 
-    i = show_bits(gb, 3);
-    skip_bits(gb, trailing_ones);
+    i = SHOW_UBITS(re, gb, 3);
+    SKIP_BITS(re, gb, trailing_ones);
     level[0] = 1-((i&4)>>1);
     level[1] = 1-((i&2)   );
     level[2] = 1-((i&1)<<1);
 
-    if(trailing_ones<total_coeff) {
-        int mask, prefix;
-        int suffix_length = total_coeff > 10 & trailing_ones < 3;
-        int bitsi= show_bits(gb, LEVEL_TAB_BITS);
-        int level_code= cavlc_level_tab[suffix_length][bitsi][0];
-
-        skip_bits(gb, cavlc_level_tab[suffix_length][bitsi][1]);
-        if(level_code >= 100){
-            prefix= level_code - 100;
-            if(prefix == LEVEL_TAB_BITS)
-                prefix += get_level_prefix(gb);
-
-            //first coefficient has suffix_length equal to 0 or 1
-            if(prefix<14){ //FIXME try to build a large unified VLC table for all this
-                if(suffix_length)
-                    level_code= (prefix<<1) + get_bits1(gb); //part
-                else
-                    level_code= prefix; //part
-            }else if(prefix==14){
-                if(suffix_length)
-                    level_code= (prefix<<1) + get_bits1(gb); //part
-                else
-                    level_code= prefix + get_bits(gb, 4); //part
-            }else{
-                level_code= 30;
-                if(prefix>=16){
-                    if(prefix > 25+3){
+    if (trailing_ones < total_coeff) {
+        int suffix_length = total_coeff > 10 && trailing_ones < 3;
+        for (i = trailing_ones; i < total_coeff; i++) {
+            unsigned bits = GET_CACHE(re, gb);
+            int level_code, mask;
+            if (bits >> (32 - 14)) {
+                int prefix = ff_clz(bits);
+                int len = prefix + 1 + suffix_length;
+                // SHOW_UBITS includes the unary prefix's terminating one.
+                level_code = ((prefix - 1U) << suffix_length) + SHOW_UBITS(re, gb, len);
+                LAST_SKIP_BITS(re, gb, len);
+            } else {
+                // Refill past eight leading zeros to cover the longest prefix.
+                LAST_SKIP_BITS(re, gb, 8);
+                UPDATE_CACHE(re, gb);
+                int prefix = 8 + 31 - av_log2(GET_CACHE(re, gb));
+                int suffix_bits;
+                LAST_SKIP_BITS(re, gb, prefix + 1 - 8);
+                if (prefix == 14) {
+                    level_code = 14 << suffix_length;
+                    suffix_bits = suffix_length ? suffix_length : 4;
+                } else {
+                    if (prefix > 28) {
+                        CLOSE_READER(re, gb);
                         av_log(h->avctx, AV_LOG_ERROR, "Invalid level prefix\n");
-                        return -1;
+                        return i == trailing_ones ? -1 : AVERROR_INVALIDDATA;
                     }
-                    level_code += (1<<(prefix-3))-4096;
+                    level_code = 15 << FFMAX(suffix_length, 1);
+                    suffix_bits = prefix - 3;
+                    if (prefix > 15)
+                        level_code += (1 << suffix_bits) - 4096;
                 }
-                level_code += get_bits(gb, prefix-3); //part
+                UPDATE_CACHE(re, gb);
+                level_code += SHOW_UBITS(re, gb, suffix_bits);
+                LAST_SKIP_BITS(re, gb, suffix_bits);
             }
-
-            if(trailing_ones < 3) level_code += 2;
-
-            suffix_length = 2;
-            mask= -(level_code&1);
-            level[trailing_ones]= (((2+level_code)>>1) ^ mask) - mask;
-        }else{
-            level_code += ((level_code>>31)|1) & -(trailing_ones < 3);
-
-            suffix_length = 1 + (level_code + 3U > 6U);
-            level[trailing_ones]= level_code;
-        }
-
-        //remaining coefficients have suffix_length > 0
-        for(i=trailing_ones+1;i<total_coeff;i++) {
-            static const unsigned int suffix_limit[7] = {0,3,6,12,24,48,INT_MAX };
-            int bitsi= show_bits(gb, LEVEL_TAB_BITS);
-            level_code= cavlc_level_tab[suffix_length][bitsi][0];
-
-            skip_bits(gb, cavlc_level_tab[suffix_length][bitsi][1]);
-            if(level_code >= 100){
-                prefix= level_code - 100;
-                if(prefix == LEVEL_TAB_BITS){
-                    prefix += get_level_prefix(gb);
-                }
-                if(prefix<15){
-                    level_code = (prefix<<suffix_length) + get_bits(gb, suffix_length);
-                }else{
-                    level_code = 15<<suffix_length;
-                    if (prefix>=16) {
-                        if(prefix > 25+3){
-                            av_log(h->avctx, AV_LOG_ERROR, "Invalid level prefix\n");
-                            return AVERROR_INVALIDDATA;
-                        }
-                        level_code += (1<<(prefix-3))-4096;
-                    }
-                    level_code += get_bits(gb, prefix-3);
-                }
-                mask= -(level_code&1);
-                level_code= (((2+level_code)>>1) ^ mask) - mask;
+            if (i == trailing_ones) {
+                level_code += 2 * (trailing_ones < 3);
+                suffix_length = 1;
             }
-            level[i]= level_code;
-            suffix_length+= suffix_limit[suffix_length] + level_code > 2U*suffix_limit[suffix_length];
+            suffix_length += (level_code >= (3 << suffix_length)) & (suffix_length < 6);
+            mask = -(level_code & 1);
+            level[i] = (((2 + level_code) >> 1) ^ mask) - mask;
+            UPDATE_CACHE_32(re, gb);
         }
     }
 
+    // total_zeros and run_before fit in 32 bits up to the next VLC refill.
+    // With only trailing ones, they fit in the remaining coeff_token cache.
     if(total_coeff == max_coeff)
         zeros_left=0;
     else{
         if (max_coeff <= 8) {
             if (max_coeff == 4)
-                zeros_left = get_vlc2(gb, chroma_dc_total_zeros_vlc[total_coeff],
-                                      CHROMA_DC_TOTAL_ZEROS_VLC_BITS, 1);
+                GET_VLC(zeros_left, re, gb, chroma_dc_total_zeros_vlc[total_coeff],
+                        CHROMA_DC_TOTAL_ZEROS_VLC_BITS, 1);
             else
-                zeros_left = get_vlc2(gb, chroma422_dc_total_zeros_vlc[total_coeff],
-                                      CHROMA422_DC_TOTAL_ZEROS_VLC_BITS, 1);
+                GET_VLC(zeros_left, re, gb, chroma422_dc_total_zeros_vlc[total_coeff],
+                        CHROMA422_DC_TOTAL_ZEROS_VLC_BITS, 1);
         } else {
-            zeros_left = get_vlc2(gb, total_zeros_vlc[total_coeff],
-                                  TOTAL_ZEROS_VLC_BITS, 1);
+            GET_VLC(zeros_left, re, gb, total_zeros_vlc[total_coeff],
+                    TOTAL_ZEROS_VLC_BITS, 1);
         }
     }
 
@@ -549,9 +475,9 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
         ((type*)block)[*scantable] = level[0]; \
         for(i=1;i<total_coeff && zeros_left > 0;i++) { \
             if(zeros_left < 7) \
-                run_before = get_vlc2(gb, run_vlc[zeros_left], RUN_VLC_BITS, 1); \
+                GET_VLC(run_before, re, gb, run_vlc[zeros_left], RUN_VLC_BITS, 1); \
             else \
-                run_before = get_vlc2(gb, run7_vlc_table, RUN7_VLC_BITS, 2); \
+                GET_VLC(run_before, re, gb, run7_vlc_table, RUN7_VLC_BITS, 2); \
             zeros_left -= run_before; \
             scantable -= 1 + run_before; \
             ((type*)block)[*scantable]= level[i]; \
@@ -564,9 +490,9 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
         ((type*)block)[*scantable] = ((int)(level[0] * qmul[*scantable] + 32))>>6; \
         for(i=1;i<total_coeff && zeros_left > 0;i++) { \
             if(zeros_left < 7) \
-                run_before = get_vlc2(gb, run_vlc[zeros_left], RUN_VLC_BITS, 1); \
+                GET_VLC(run_before, re, gb, run_vlc[zeros_left], RUN_VLC_BITS, 1); \
             else \
-                run_before = get_vlc2(gb, run7_vlc_table, RUN7_VLC_BITS, 2); \
+                GET_VLC(run_before, re, gb, run7_vlc_table, RUN7_VLC_BITS, 2); \
             zeros_left -= run_before; \
             scantable -= 1 + run_before; \
             ((type*)block)[*scantable]= ((int)(level[i] * qmul[*scantable] + 32))>>6; \
@@ -583,6 +509,7 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
         STORE_BLOCK(int16_t)
     }
 
+    CLOSE_READER(re, gb);
     if(zeros_left<0){
         av_log(h->avctx, AV_LOG_ERROR, "negative number of zero coeffs at %d %d\n", sl->mb_x, sl->mb_y);
         return -1;

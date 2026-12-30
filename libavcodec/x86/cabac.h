@@ -71,18 +71,18 @@
 
 #define BRANCHLESS_GET_CABAC(ret, retq, statep, low, lowword, range, rangeq, tmp, tmpbyte, t1, t1q, t2, byte, end, norm_off, lps_off, mlps_off, tables) \
         "movzbl "statep"    , "ret"                                     \n\t"\
-        "mov    "low"       , "t1"                                      \n\t"\
-        "lea    ("tables", "retq"), %%rcx                               \n\t"\
-        "shr    $17         , "t1"                                      \n\t"\
+        "lea    ("tables", "retq"), "t1q"                               \n\t"\
         "mov    "range"     , "tmp"                                     \n\t"\
+        "lea    -256("rangeq"), "t2"                                    \n\t"\
         "and    $0xC0       , "range"                                   \n\t"\
+        "movzbl "AV_STRINGIFY(H264_LPS_SHIFT_OFFSET)"("t1q", "rangeq", 2), %%ecx \n\t"\
+        "movzbl "lps_off"("t1q", "rangeq", 2), "range"                  \n\t"\
+        "mov    "low"       , "t1"                                      \n\t"\
+        "shr    $17         , "t1"                                      \n\t"\
         "add    $1          , "t1"                                      \n\t"\
-        "movzbl "lps_off"(%%rcx, "rangeq", 2), "range"                  \n\t"\
         "sub    "range"     , "tmp"                                     \n\t"\
-        "movzbl "norm_off"("tables", "rangeq"), %%ecx                   \n\t"\
-        "mov    "tmp"       , "t2"                                      \n\t"\
-        "shr    $8          , "t2"                                      \n\t"\
-        "xor    $1          , "t2"                                      \n\t"\
+        "sub    "range"     , "t2"                                      \n\t"\
+        "shr    $31         , "t2"                                      \n\t"\
         "cmp    "t1"        , "tmp"                                     \n\t"\
         "cmovae "tmp"       , "range"                                   \n\t"\
         "cmovae "t2"        , %%ecx                                     \n\t"\

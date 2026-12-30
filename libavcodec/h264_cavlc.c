@@ -349,46 +349,17 @@ av_cold void ff_h264_decode_init_vlc(void)
     av_assert1(state.size == 0);
 }
 
-/**
- * Decode a residual block.
- * @param n block index
- * @param scantable scantable
- * @param max_coeff number of coefficients in the block
- * @return <0 if an error occurred
- */
-static int decode_residual(const H264Context *h, H264SliceContext *sl,
-                           GetBitContext *gb, int16_t *block, int n,
-                           const uint8_t *scantable, const uint32_t *qmul,
-                           int max_coeff)
+static av_noinline
+int decode_nonzero_residual(const H264Context *h, const H264SliceContext *sl,
+                            GetBitContext *gb, int16_t *block, int n,
+                            const uint8_t *scantable, const uint32_t *qmul,
+                            int max_coeff, int coeff_token, unsigned re_cache)
 {
     int level[16];
-    int zeros_left, coeff_token, total_coeff, i, trailing_ones, run_before;
+    int zeros_left, i, trailing_ones, run_before;
+    int total_coeff = coeff_token >> 2;
+    OPEN_READER_NOSIZE_NOCACHE(re, gb);
 
-    OPEN_READER(re, gb);
-
-    if(max_coeff <= 8){
-        UPDATE_CACHE_32(re, gb);
-        if (max_coeff == 4)
-            GET_VLC(coeff_token, re, gb, chroma_dc_coeff_token_vlc_table,
-                    CHROMA_DC_COEFF_TOKEN_VLC_BITS, 1);
-        else
-            GET_VLC(coeff_token, re, gb, chroma422_dc_coeff_token_vlc_table,
-                    CHROMA422_DC_COEFF_TOKEN_VLC_BITS, 1);
-    }else{
-        total_coeff = pred_non_zero_count(h, sl, n >= LUMA_DC_BLOCK_INDEX ?
-                                                 (n - LUMA_DC_BLOCK_INDEX) * 16 : n);
-        UPDATE_CACHE(re, gb);
-        GET_VLC(coeff_token, re, gb, coeff_token_vlc[total_coeff],
-                COEFF_TOKEN_VLC_BITS, 2);
-    }
-    CLOSE_READER(re, gb);
-    total_coeff = coeff_token >> 2;
-    sl->non_zero_count_cache[scan8[n]] = total_coeff;
-
-    //FIXME set last_non_zero?
-
-    if(total_coeff==0)
-        return 0;
     if(total_coeff > (unsigned)max_coeff) {
         av_log(h->avctx, AV_LOG_ERROR, "corrupted macroblock %d %d (total_coeff=%d)\n", sl->mb_x, sl->mb_y, total_coeff);
         return -1;
@@ -516,6 +487,50 @@ static int decode_residual(const H264Context *h, H264SliceContext *sl,
     }
 
     return 0;
+}
+
+/**
+ * Decode a residual block.
+ * @param n block index
+ * @param scantable scantable
+ * @param max_coeff number of coefficients in the block
+ * @return <0 if an error occurred
+ */
+static av_always_inline
+int decode_residual(const H264Context *h, H264SliceContext *sl,
+                    GetBitContext *gb, int16_t *block, int n,
+                    const uint8_t *scantable, const uint32_t *qmul,
+                    int max_coeff)
+{
+    int coeff_token, total_coeff;
+
+    OPEN_READER(re, gb);
+
+    if(max_coeff <= 8){
+        UPDATE_CACHE_32(re, gb);
+        if (max_coeff == 4)
+            GET_VLC(coeff_token, re, gb, chroma_dc_coeff_token_vlc_table,
+                    CHROMA_DC_COEFF_TOKEN_VLC_BITS, 1);
+        else
+            GET_VLC(coeff_token, re, gb, chroma422_dc_coeff_token_vlc_table,
+                    CHROMA422_DC_COEFF_TOKEN_VLC_BITS, 1);
+    }else{
+        total_coeff = pred_non_zero_count(h, sl, n >= LUMA_DC_BLOCK_INDEX ?
+                                                 (n - LUMA_DC_BLOCK_INDEX) * 16 : n);
+        UPDATE_CACHE(re, gb);
+        GET_VLC(coeff_token, re, gb, coeff_token_vlc[total_coeff],
+                COEFF_TOKEN_VLC_BITS, 2);
+    }
+    CLOSE_READER(re, gb);
+    total_coeff = coeff_token >> 2;
+    sl->non_zero_count_cache[scan8[n]] = total_coeff;
+
+    //FIXME set last_non_zero?
+
+    if(total_coeff==0)
+        return 0;
+    return decode_nonzero_residual(h, sl, gb, block, n, scantable, qmul, max_coeff,
+                                   coeff_token, GET_CACHE(re, gb));
 }
 
 static av_always_inline

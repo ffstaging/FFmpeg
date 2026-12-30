@@ -385,6 +385,8 @@ int decode_nonzero_residual(const H264Context *h, const H264SliceContext *sl,
                 int len = prefix + 1 + suffix_length;
                 // SHOW_UBITS includes the unary prefix's terminating one.
                 level_code = ((prefix - 1U) << suffix_length) + SHOW_UBITS(re, gb, len);
+                // len <= 20, so the next 32 bits fit in the same 64-bit window.
+                UPDATE_CACHE_BE_EXT(re, gb, 64, (32 + len));
                 LAST_SKIP_BITS(re, gb, len);
             } else {
                 // Refill past eight leading zeros to cover the longest prefix.
@@ -410,15 +412,17 @@ int decode_nonzero_residual(const H264Context *h, const H264SliceContext *sl,
                 UPDATE_CACHE(re, gb);
                 level_code += SHOW_UBITS(re, gb, suffix_bits);
                 LAST_SKIP_BITS(re, gb, suffix_bits);
+                UPDATE_CACHE_32(re, gb);
             }
             if (i == trailing_ones) {
                 level_code += 2 * (trailing_ones < 3);
-                suffix_length = 1;
+                suffix_length = 1 + (level_code >= 6);
+            } else {
+                // level_code >= 3 << suffix_length iff the prefix has at least three zeros.
+                suffix_length += (bits < (1U << 29)) & (suffix_length < 6);
             }
-            suffix_length += (level_code >= (3 << suffix_length)) & (suffix_length < 6);
             mask = -(level_code & 1);
             level[i] = (((2 + level_code) >> 1) ^ mask) - mask;
-            UPDATE_CACHE_32(re, gb);
         }
     }
 

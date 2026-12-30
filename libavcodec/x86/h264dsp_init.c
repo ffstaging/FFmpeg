@@ -43,6 +43,7 @@ IDCT_ADD_FUNC(8, 10, sse2)
 IDCT_ADD_FUNC(, 10, avx)
 IDCT_ADD_FUNC(8_dc, 10, avx)
 IDCT_ADD_FUNC(8, 10, avx)
+IDCT_ADD_FUNC(8, 10, avx2)
 
 
 #define IDCT_ADD_REP_FUNC(NUM, REP, DEPTH, OPT)                         \
@@ -53,6 +54,7 @@ void ff_h264_idct ## NUM ## _add ## REP ## _ ## DEPTH ## _ ## OPT       \
 IDCT_ADD_REP_FUNC(8, 4, 8, sse2)
 IDCT_ADD_REP_FUNC(8, 4, 10, sse2)
 IDCT_ADD_REP_FUNC(8, 4, 10, avx)
+IDCT_ADD_REP_FUNC(8, 4, 10, avx2)
 IDCT_ADD_REP_FUNC(, 16, 8, sse2)
 IDCT_ADD_REP_FUNC(, 16, 10, sse2)
 IDCT_ADD_REP_FUNC(, 16intra, 8, sse2)
@@ -331,5 +333,11 @@ av_cold void ff_h264dsp_init_x86(H264DSPContext *c, const int bit_depth,
             c->v_loop_filter_luma_intra   = ff_deblock_v_luma_intra_10_avx;
             c->h_loop_filter_luma_intra   = ff_deblock_h_luma_intra_10_avx;
         }
+#if ARCH_X86_64
+        if (EXTERNAL_AVX2_FAST(cpu_flags)) {
+            c->idct8_add  = ff_h264_idct8_add_10_avx2;
+            c->idct8_add4 = ff_h264_idct8_add4_10_avx2;
+        }
+#endif
     }
 }

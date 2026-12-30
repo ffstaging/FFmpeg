@@ -401,6 +401,14 @@ IDCT_ADD8_422
 ;-----------------------------------------------------------------------------
 ; void ff_h264_idct8_add_10(pixel *dst, int16_t *block, ptrdiff_t stride)
 ;-----------------------------------------------------------------------------
+%macro IDCT8_SUMSUB 2
+%if mmsize == 32
+    SUMSUB_BA d, %1, %2, 8
+%else
+    SUMSUB_BA d, %1, %2
+%endif
+%endmacro
+
 %macro IDCT8_1D 2
     SWAP      0, 1
     psrad     m4, m5, 1
@@ -439,13 +447,13 @@ IDCT_ADD8_422
 
     mova      m2, %1
     mova      m5, %2
-    SUMSUB_BA d, 5, 2
-    SUMSUB_BA d, 6, 5
-    SUMSUB_BA d, 4, 2
-    SUMSUB_BA d, 7, 6
-    SUMSUB_BA d, 0, 4
-    SUMSUB_BA d, 3, 2
-    SUMSUB_BA d, 1, 5
+    IDCT8_SUMSUB 5, 2
+    IDCT8_SUMSUB 6, 5
+    IDCT8_SUMSUB 4, 2
+    IDCT8_SUMSUB 7, 6
+    IDCT8_SUMSUB 0, 4
+    IDCT8_SUMSUB 3, 2
+    IDCT8_SUMSUB 1, 5
     SWAP      7, 6, 4, 5, 2, 3, 1, 0 ; 70315246 -> 01234567
 %endmacro
 
@@ -625,8 +633,8 @@ IDCT8_ADD
 %endif
 %endmacro
 
-%macro IDCT8_ADD4 0
-cglobal h264_idct8_add4_10, 0,7,16
+%macro IDCT8_ADD4 0-1 16
+cglobal h264_idct8_add4_10, 0,7,%1
     %assign pad 16-gprsize-(stack_offset&15)
     SUB      rsp, pad
     mov       r5, r0mp
@@ -647,4 +655,59 @@ IDCT8_ADD4
 %if HAVE_AVX_EXTERNAL
 INIT_XMM avx
 IDCT8_ADD4
+%endif
+
+%if ARCH_X86_64 && HAVE_AVX2_EXTERNAL
+%macro STORE_DIFF_8X2 2
+    packssdw     m%1, m%2
+    vpermq       m%1, m%1, q3120
+    mova        xm%2, [r0]
+    vinserti128  m%2, m%2, [r0+r2], 1
+    paddsw       m%1, m%2
+    CLIPW        m%1, m8, m9
+    mova           [r0], xm%1
+    vextracti128 [r0+r2], m%1, 1
+    lea          r0, [r0+2*r2]
+%endmacro
+
+INIT_YMM avx2
+cglobal h264_idct8_add_10, 3, 3, 10
+    call h264_idct8_add1_10_avx2
+    RET
+
+align 16
+h264_idct8_add1_10_avx2:
+%assign i 0
+%rep 8
+    movu         m %+ i, [r1 + i*32]
+%assign i i+1
+%endrep
+    SWAP         0, 8
+    SWAP         4, 9
+    IDCT8_1D     m8, m9
+    TRANSPOSE4x4D 0, 1, 2, 3, 8
+    TRANSPOSE4x4D 4, 5, 6, 7, 8
+    SBUTTERFLY dqqq, 0, 4, 8
+    SBUTTERFLY dqqq, 1, 5, 8
+    SBUTTERFLY dqqq, 2, 6, 8
+    SBUTTERFLY dqqq, 3, 7, 8
+    paddd        m0, [pd_32]
+    SWAP         0, 8
+    SWAP         4, 9
+    IDCT8_1D     m8, m9
+    pxor         m8, m8
+    mova         m9, [pw_pixel_max]
+%assign i 0
+%rep 8
+    movu         [r1 + i*32], m8
+    psrad        m %+ i, 6
+%assign i i+1
+%endrep
+    STORE_DIFF_8X2 0, 1
+    STORE_DIFF_8X2 2, 3
+    STORE_DIFF_8X2 4, 5
+    STORE_DIFF_8X2 6, 7
+    ret
+
+IDCT8_ADD4 10
 %endif

@@ -1616,27 +1616,12 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
         9,10,10, 8,13,13, 9, 9,10,10,14,14,14,14,14 }
     };
     static const uint8_t sig_coeff_offset_dc[7] = { 0, 0, 1, 1, 2, 2, 2 };
-    /* node ctx: 0..3: abslevel1 (with abslevelgt1 == 0).
-     * 4..7: abslevelgt1 + 3 (and abslevel1 doesn't matter).
-     * map node ctx => cabac ctx for level=1 */
-    static const uint8_t coeff_abs_level1_ctx[8] = { 1, 2, 3, 4, 0, 0, 0, 0 };
-    /* map node ctx => cabac ctx for level>1 */
-    static const uint8_t coeff_abs_levelgt1_ctx[2][8] = {
-        { 5, 5, 5, 5, 6, 7, 8, 9 },
-        { 5, 5, 5, 5, 6, 7, 8, 8 }, // 422/dc case
-    };
-    static const uint8_t coeff_abs_level_transition[2][8] = {
-    /* update node ctx after decoding a level=1 */
-        { 1, 2, 3, 3, 4, 5, 6, 7 },
-    /* update node ctx after decoding a level>1 */
-        { 4, 4, 4, 4, 5, 6, 7, 7 }
-    };
-
     int index[64];
 
     int last;
     int coeff_count = 0;
-    int node_ctx = 0;
+    unsigned level1_ctx = 1, levelgt1_ctx = 5;
+    const unsigned levelgt1_max = is_dc && chroma422 ? 8 : 9;
 
     uint8_t *significant_coeff_ctx_base;
     uint8_t *last_coeff_ctx_base;
@@ -1721,12 +1706,12 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
 
 #define STORE_BLOCK(type) \
     do { \
-        uint8_t *ctx = coeff_abs_level1_ctx[node_ctx] + abs_level_m1_ctx_base; \
+        uint8_t *ctx = level1_ctx + abs_level_m1_ctx_base; \
  \
         int j= scantable[index[--coeff_count]]; \
  \
         if( get_cabac( CC, ctx ) == 0 ) { \
-            node_ctx = coeff_abs_level_transition[0][node_ctx]; \
+            level1_ctx += level1_ctx > 0 && level1_ctx < 4; \
             if( is_dc ) { \
                 ((type*)block)[j] = get_cabac_bypass_sign( CC, -1); \
             }else{ \
@@ -1734,8 +1719,9 @@ decode_cabac_residual_internal(const H264Context *h, H264SliceContext *sl,
             } \
         } else { \
             unsigned coeff_abs = 2; \
-            ctx = coeff_abs_levelgt1_ctx[is_dc && chroma422][node_ctx] + abs_level_m1_ctx_base; \
-            node_ctx = coeff_abs_level_transition[1][node_ctx]; \
+            ctx = levelgt1_ctx + abs_level_m1_ctx_base; \
+            level1_ctx = 0; \
+            levelgt1_ctx += levelgt1_ctx < levelgt1_max; \
 \
             while( coeff_abs < 15 && get_cabac( CC, ctx ) ) { \
                 coeff_abs++; \

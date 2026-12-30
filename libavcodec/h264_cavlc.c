@@ -251,7 +251,7 @@ static VLCElem chroma_dc_coeff_token_vlc_table[256];
 
 static VLCElem chroma422_dc_coeff_token_vlc_table[1 << CHROMA422_DC_COEFF_TOKEN_VLC_BITS];
 
-static const VLCElem *total_zeros_vlc[15+1];
+static VLCElem total_zeros_vlc[15][1 << TOTAL_ZEROS_VLC_BITS];
 
 static const VLCElem *chroma_dc_total_zeros_vlc[3+1];
 
@@ -261,7 +261,6 @@ static const VLCElem *run_vlc[6+1];
 
 // The other pointers to VLCElem point into this array.
 static VLCElem run7_vlc_table[96 + (6  << RUN_VLC_BITS)
-                                 + (15 << TOTAL_ZEROS_VLC_BITS)
                                  + (3  << CHROMA_DC_TOTAL_ZEROS_VLC_BITS)
                                  + (7  << CHROMA422_DC_TOTAL_ZEROS_VLC_BITS)
                                  + (520 + 332 + 280 + 256) /* coeff token */];
@@ -323,10 +322,9 @@ av_cold void ff_h264_decode_init_vlc(void)
     }
 
     for (int i = 0; i < 15; i++) {
-        total_zeros_vlc[i + 1] =
-            ff_vlc_init_tables(&state, TOTAL_ZEROS_VLC_BITS, 16,
-                               &total_zeros_len [i][0], 1, 1,
-                               &total_zeros_bits[i][0], 1, 1, 0);
+        VLC_INIT_STATIC_TABLE(total_zeros_vlc[i], TOTAL_ZEROS_VLC_BITS, 16,
+                              total_zeros_len [i], 1, 1,
+                              total_zeros_bits[i], 1, 1, 0);
     }
     /*
      * This is a one time safety check to make sure that
@@ -425,7 +423,7 @@ int decode_nonzero_residual(const H264Context *h, const H264SliceContext *sl,
                 GET_VLC(zeros_left, re, gb, chroma422_dc_total_zeros_vlc[total_coeff],
                         CHROMA422_DC_TOTAL_ZEROS_VLC_BITS, 1);
         } else {
-            GET_VLC(zeros_left, re, gb, total_zeros_vlc[total_coeff],
+            GET_VLC(zeros_left, re, gb, total_zeros_vlc[total_coeff - 1],
                     TOTAL_ZEROS_VLC_BITS, 1);
         }
     }

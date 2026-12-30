@@ -241,8 +241,7 @@ static const uint8_t run_bits[7][16]={
 #define TOTAL_ZEROS_VLC_BITS           9
 #define CHROMA_DC_TOTAL_ZEROS_VLC_BITS 3
 #define CHROMA422_DC_TOTAL_ZEROS_VLC_BITS 5
-#define RUN_VLC_BITS                   3
-#define RUN7_VLC_BITS                  6
+#define RUN_VLC_BITS                   6
 
 // Indexed by the sum of neighboring coefficient counts (64 means unavailable).
 static const VLCElem *coeff_token_vlc[128];
@@ -257,7 +256,7 @@ static const VLCElem *chroma_dc_total_zeros_vlc[3+1];
 
 static const VLCElem *chroma422_dc_total_zeros_vlc[7+1];
 
-static const VLCElem *run_vlc[6+1];
+static const VLCElem *run_vlc[16];
 
 // The other pointers to VLCElem point into this array.
 static VLCElem run7_vlc_table[96 + (6  << RUN_VLC_BITS)
@@ -285,10 +284,12 @@ av_cold void ff_h264_decode_init_vlc(void)
                           &chroma422_dc_coeff_token_len [0], 1, 1,
                           &chroma422_dc_coeff_token_bits[0], 1, 1, 0);
 
-    ff_vlc_init_tables(&state, RUN7_VLC_BITS, 16,
+    ff_vlc_init_tables(&state, RUN_VLC_BITS, 16,
                        &run_len [6][0], 1, 1,
                        &run_bits[6][0], 1, 1, 0);
 
+    for (int i = 7; i < FF_ARRAY_ELEMS(run_vlc); i++)
+        run_vlc[i] = run7_vlc_table;
     for (int i = 0; i < 6; i++) {
         run_vlc[i + 1] = ff_vlc_init_tables(&state, RUN_VLC_BITS, 7,
                                             &run_len [i][0], 1, 1,
@@ -433,10 +434,7 @@ int decode_nonzero_residual(const H264Context *h, const H264SliceContext *sl,
     if(n >= LUMA_DC_BLOCK_INDEX){ \
         ((type*)block)[*scantable] = level[0]; \
         for(i=1;i<total_coeff && zeros_left > 0;i++) { \
-            if(zeros_left < 7) \
-                GET_VLC(run_before, re, gb, run_vlc[zeros_left], RUN_VLC_BITS, 1); \
-            else \
-                GET_VLC(run_before, re, gb, run7_vlc_table, RUN7_VLC_BITS, 2); \
+            GET_VLC(run_before, re, gb, run_vlc[zeros_left], RUN_VLC_BITS, 2); \
             zeros_left -= run_before; \
             scantable -= 1 + run_before; \
             ((type*)block)[*scantable]= level[i]; \
@@ -448,10 +446,7 @@ int decode_nonzero_residual(const H264Context *h, const H264SliceContext *sl,
     }else{ \
         ((type*)block)[*scantable] = ((int)(level[0] * qmul[*scantable] + 32))>>6; \
         for(i=1;i<total_coeff && zeros_left > 0;i++) { \
-            if(zeros_left < 7) \
-                GET_VLC(run_before, re, gb, run_vlc[zeros_left], RUN_VLC_BITS, 1); \
-            else \
-                GET_VLC(run_before, re, gb, run7_vlc_table, RUN7_VLC_BITS, 2); \
+            GET_VLC(run_before, re, gb, run_vlc[zeros_left], RUN_VLC_BITS, 2); \
             zeros_left -= run_before; \
             scantable -= 1 + run_before; \
             ((type*)block)[*scantable]= ((int)(level[i] * qmul[*scantable] + 32))>>6; \

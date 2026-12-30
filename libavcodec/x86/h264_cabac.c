@@ -111,10 +111,11 @@ static int decode_significance_x86(CABACContext *c, int max_coeff,
         "5:                                     \n\t"
         "add  %[minusindex], %k[cnt]            \n\t"
         "shr $2, %k[cnt]                        \n\t"
-        : [cnt]"=&q"(coeff_count), [ctx]"+r"(significant_coeff_ctx_base), [index]"+m"(index),
+        : [cnt]"=&q"(coeff_count), [ctx]"+r"(significant_coeff_ctx_base), [index]"+"REG64(index),
           [low]"+&r"(c->low), [bit]"=&r"(bit), [range]"+&r"(c->range)
           CABAC_TMP_OPERANDS
-        : [c]"r"(c), [minusstart]"m"(minusstart), [end]"m"(end), [minusindex]"m"(minusindex), [last_off]"m"(last_off),
+        : [c]"r"(c), [minusstart]REG64(minusstart), [end]REG64(end),
+          [minusindex]"m"(minusindex), [last_off]REG64(last_off),
           [bs]"i"(offsetof(CABACContext, bytestream)),
           [bsend]"i"(offsetof(CABACContext, bytestream_end))
           TABLES_ARG
@@ -203,7 +204,7 @@ static int decode_significance_8x8_x86(CABACContext *c,
         : [cnt]"=&q"(coeff_count), [last]"+"REG64(last), [index]"+"REG64(index), [low]"+&r"(c->low),
           [bit]"=&r"(bit), [range]"+&r"(c->range), [state]"=&r"(state)
           CABAC_TMP_OPERANDS
-        : [c]"r"(c), [minusindex]"m"(minusindex), [sig_base]"m"(significant_coeff_ctx_base),
+        : [c]"r"(c), [minusindex]"m"(minusindex), [sig_base]"rm"(significant_coeff_ctx_base),
           [sig_off]REG64(sig_off), [last_base]REG64(last_coeff_ctx_base),
           [bs]"i"(offsetof(CABACContext, bytestream)),
           [bsend]"i"(offsetof(CABACContext, bytestream_end)),

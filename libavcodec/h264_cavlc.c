@@ -244,8 +244,8 @@ static const uint8_t run_bits[7][16]={
 #define RUN_VLC_BITS                   3
 #define RUN7_VLC_BITS                  6
 
-/// 17 pointers to only four different VLCs
-static const VLCElem *coeff_token_vlc[17];
+// Indexed by the sum of neighboring coefficient counts (64 means unavailable).
+static const VLCElem *coeff_token_vlc[128];
 
 static VLCElem chroma_dc_coeff_token_vlc_table[256];
 
@@ -266,22 +266,9 @@ static VLCElem run7_vlc_table[96 + (6  << RUN_VLC_BITS)
                                  + (7  << CHROMA422_DC_TOTAL_ZEROS_VLC_BITS)
                                  + (520 + 332 + 280 + 256) /* coeff token */];
 
-/**
- * Get the predicted number of non-zero coefficients.
- * @param n block index
- */
-static inline int pred_non_zero_count(const H264Context *h, const H264SliceContext *sl, int n)
+static inline int pred_non_zero_count(int sum)
 {
-    const int index8= scan8[n];
-    const int left = sl->non_zero_count_cache[index8 - 1];
-    const int top  = sl->non_zero_count_cache[index8 - 8];
-    int i= left + top;
-
-    if(i<64) i= (i+1)>>1;
-
-    ff_tlog(h->avctx, "pred_nnz L%X T%X n%d s%d P%X\n", left, top, n, scan8[n], i&31);
-
-    return i&31;
+    return (sum < 64 ? (sum + 1) >> 1 : sum) & 31;
 }
 
 av_cold void ff_h264_decode_init_vlc(void)
@@ -316,10 +303,9 @@ av_cold void ff_h264_decode_init_vlc(void)
                                &coeff_token_bits[i][0], 1, 1, 0);
     }
     for (int i = 0; i < FF_ARRAY_ELEMS(coeff_token_vlc); i++) {
-        static const uint8_t coeff_token_table_index[17] = {
-            0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3
-        };
-        coeff_token_vlc[i] = coeff_token_vlc_original[coeff_token_table_index[i]];
+        int count = pred_non_zero_count(i);
+        int table_idx = (count >= 2) + (count >= 4) + (count >= 8);
+        coeff_token_vlc[i] = coeff_token_vlc_original[table_idx];
     }
 
     for (int i = 0; i < 3; i++) {
@@ -519,11 +505,15 @@ int decode_residual(const H264Context *h, H264SliceContext *sl,
             GET_VLC(coeff_token, re, gb, chroma422_dc_coeff_token_vlc_table,
                     CHROMA422_DC_COEFF_TOKEN_VLC_BITS, 1);
     }else{
-        total_coeff = pred_non_zero_count(h, sl, n >= LUMA_DC_BLOCK_INDEX ?
-                                                 (n - LUMA_DC_BLOCK_INDEX) * 16 : n);
+        int pred_idx = n >= LUMA_DC_BLOCK_INDEX ? (n - LUMA_DC_BLOCK_INDEX) * 16 : n;
+        int left = sl->non_zero_count_cache[scan8[pred_idx] - 1];
+        int top  = sl->non_zero_count_cache[scan8[pred_idx] - 8];
+        // Two unavailable neighbors predict zero.
+        const VLCElem *table = coeff_token_vlc[(left + top) & 127];
+        ff_tlog(h->avctx, "pred_nnz L%X T%X n%d s%d P%X\n",
+                left, top, pred_idx, scan8[pred_idx], pred_non_zero_count(left + top));
         UPDATE_CACHE(re, gb);
-        GET_VLC(coeff_token, re, gb, coeff_token_vlc[total_coeff],
-                COEFF_TOKEN_VLC_BITS, 2);
+        GET_VLC(coeff_token, re, gb, table, COEFF_TOKEN_VLC_BITS, 2);
     }
     CLOSE_READER(re, gb);
     total_coeff = coeff_token >> 2;

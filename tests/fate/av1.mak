@@ -8,11 +8,11 @@ FATE_AV1_FFMPEG_FFPROBE-$(call ALLYES, IVF_DEMUXER OBU_MUXER OBU_DEMUXER AV1_PAR
 fate-av1-chroma-loc: CMD = cleanfiles="$$cleanfiles $$outfile.1.obu $$outfile.2.obu"; out=$${target_exec:+$$target_path/}$$outfile; \
     ffmpeg -v error -i $(TARGET_SAMPLES)/av1/film_grain.ivf \
     -c copy -bsf:v av1_metadata=chroma_sample_position=vertical -y $$out.1.obu -c copy -y $$out.2.obu && \
-    run ffprobe$(PROGSSUF)$(EXESUF) -v 0 -show_entries stream=chroma_location "concat:$$out.1.obu|$$out.2.obu"
+    probe -v 0 -show_entries stream=chroma_location "concat:$$out.1.obu|$$out.2.obu"
 
 # sRGB implies full range
 FATE_AV1_FFPROBE-$(call ALLYES, OBU_DEMUXER AV1_PARSER EXTRACT_EXTRADATA_BSF FILE_PROTOCOL) += fate-av1-codec-string-rgb
-fate-av1-codec-string-rgb: CMD = run ffprobe$(PROGSSUF)$(EXESUF) -v 0 -show_entries stream=mime_codec_string $(TARGET_SAMPLES)/av1/still_picture_rgb.obu
+fate-av1-codec-string-rgb: CMD = probe -v 0 -show_entries stream=mime_codec_string $(TARGET_SAMPLES)/av1/still_picture_rgb.obu
 
 FATE_SAMPLES_FFMPEG_FFPROBE += $(FATE_AV1_FFMPEG_FFPROBE-yes)
 FATE_SAMPLES_FFPROBE        += $(FATE_AV1_FFPROBE-yes)
